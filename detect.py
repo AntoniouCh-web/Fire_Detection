@@ -5,12 +5,12 @@ import numpy as np
 
 # --- Settings ---
 LOWER = np.array([4, 55, 200])    # H, S, V minimums (from hsv_tuner)
-UPPER = np.array([35, 255, 255])  # H, S, V maximums (from hsv_tuner) - test on other clips, H range is narrow
+UPPER = np.array([35, 255, 255])  # H, S, V maximums (from hsv_tuner)
 MIN_AREA = 500                    # Minimum blob size in pixels to count as fire
-CLOSE_KERNEL = np.ones((13, 13), np.uint8)  # "Brush" used to clean the mask
-OPEN_KERNEL = np.ones((3, 3), np.uint8)   # "Brush" used to clean the mask
+CLOSE_KERNEL = np.ones((13, 13), np.uint8)  # big brush: join nearby dots into blobs
+OPEN_KERNEL = np.ones((3, 3), np.uint8)    # small brush: remove tiny specks
 
-path = r"Fire_Clips\Day1.mp4"
+path = "Fire_Clips/Day1.mp4"
 cap = cv.VideoCapture(path)
 
 count = 0

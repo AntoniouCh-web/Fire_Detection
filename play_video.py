@@ -1,7 +1,7 @@
 import cv2 as cv
 import sys
 
-path = r"Fire_Clips\Day1.mp4"
+path = "Fire_Clips/Day1.mp4"
 cap = cv.VideoCapture(path)
 
 count = 0
