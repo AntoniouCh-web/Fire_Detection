@@ -1,6 +1,6 @@
 # Fire Detector – Level 1 Notes
 
-Classic OpenCV fire detection (colour + motion, no AI). Phase 3 status: **done**. Phase 4 (confidence & persistence): **started**, the alarm rule works, the per-box score is next.
+Classic OpenCV fire detection (colour + motion, no AI). Phase 4 (confidence & persistence): **done**, every box gets a score, and only boxes above a minimum score count towards the alarm. Phase 5 (measuring) is next.
 
 ## Pipeline (`detect.py`)
 
@@ -8,8 +8,9 @@ Classic OpenCV fire detection (colour + motion, no AI). Phase 3 status: **done**
 1. **Colour mask:** BGR → HSV, `cv.inRange`, then CLOSE (join nearby dots) and OPEN (remove specks)
 2. **Colour + motion:** keep a whole colour blob if at least 10% of it is moving. Then voting: a pixel stays only if it was fire in 5 of the last 10 masks
 3. **Grouping:** blobs that are close together share one box
-4. **Box filters:** reject water glitter using edge ratio and density. Accepted boxes are green, rejected ones thin red
-5. **Alarm:** `FIRE ALARM` once fire has been seen for about 30 frames. A frame without fire takes 3 off the count instead of resetting it
+4. **Box filters:** reject water glitter using edge ratio `r` and density `d` (thin red box)
+5. **Score:** every box that is left gets a score from 0 to 1, shown as `FIRE 0.82`. Green = 0.70 or more, counts towards the alarm. Yellow = maybe, doesn't count
+6. **Alarm:** `FIRE ALARM` once a green box has been seen for about 30 frames. A frame without fire takes 3 off the count instead of resetting it
 
 ## Current settings
 
@@ -19,7 +20,7 @@ Classic OpenCV fire detection (colour + motion, no AI). Phase 3 status: **done**
 | `UPPER` (H, S, V) | `[35, 255, 255]` | H up to 35 to include yellow flames |
 | `CLOSE_KERNEL` | 13×13 | joins the dotted flame line into one blob |
 | `OPEN_KERNEL` | 3×3 | gentle, so thin flame lines survive |
-| `MIN_AREA` | 500 px | filters leftover noise (e.g. city lights) |
+| `MIN_AREA` | 500 px | filters small leftover noise; it does not stop city lights on its own (see Results) |
 | `MOTION_THRESH` | 15 | brightness change that counts as moving |
 | `MOTION_KERNEL` | 5×5 ellipse | grows the moving pixels a little |
 | `FRAME_GAP` | 3 | flames change too little between neighbouring frames |
@@ -29,6 +30,7 @@ Classic OpenCV fire detection (colour + motion, no AI). Phase 3 status: **done**
 | `MAX_EDGE_RATIO` | 2.5 | in the middle of the gap between fire and glitter |
 | `MIN_DENSITY` | 0.20 | just under the weakest fire box |
 | `ALARM_FRAMES` | 30 | about 1 second at 30 fps |
+| `MIN_CONFIDENCE` | 0.70 | above the best false box (0.57), just under the weakest night fire box (0.72) |
 
 ## Telling fire from water glitter
 
@@ -39,22 +41,45 @@ Two numbers are measured for every box:
 
 | | `r` | `d` |
 |---|---|---|
-| Day fire | 1.4 – 1.5 | not measured with the final formula |
-| Night fire | 1.1 | 0.25 – 0.71 |
+| Day fire (Day1, Day2) | 1.13 – 1.50 | 0.64 – 0.86 |
+| Night fire | 0.86 – 1.16 | 0.21 – 0.81 |
 | Water glitter | 2.1 – 4.1 | 0.07 – 0.21 |
 
 Glitter has to get past **both** checks to be called fire. The thresholds come from only a few frames of a few clips, so they may be overfitted.
 
+## The score
+
+`confidence = 0.6 * s_edges + 0.2 * s_density + 0.2 * s_size`
+
+Each part is squeezed into 0..1 by `clamp01`:
+
+| Part | 0 | 1 | Weight |
+|---|---|---|---|
+| `s_edges` | `r` = 2.5 or more | `r` = 1 or less | 0.6 |
+| `s_density` | nothing orange | 60% orange or more | 0.2 |
+| `s_size` | no pixels | 5000 pixels or more | 0.2 |
+
+Edges weigh most because they separate sunsets from fire best. The sunset 2 blob is big and very orange (`d` about 0.84), so density and size both call it fire. Only its `r` (about 2.25) gives it away.
+
 ## Results
 
-| Clip | Phase 2 (colour only) | Now |
-|---|---|---|
-| day fire | ✅ detected, in several boxes | ✅ detected, whole flame line |
-| night fire | ✅ detected, in 2–3 boxes | ✅ detected, 1–2 boxes |
-| sunset 1 | ❌ sky, clouds and water | sky gone, water gives green boxes for a split second only |
-| sunset 2 | ❌ sun glow + reflection | not retested |
-| orange car | ❌ car body | ✅ fine |
-| city lights | ✅ passed | not retested |
+All 8 clips, played from start to finish. The scores are for boxes that passed the `r` and `d` filters; "typical" is the median.
+
+| Clip | Should alarm | Result | Score min – max | Typical |
+|---|---|---|---|---|
+| Day1 | yes | ✅ alarm from frame 33 | 0.80 – 0.88 | 0.85 |
+| Day2 | yes | ✅ alarm from frame 33 | 0.90 – 0.95 | 0.92 |
+| DayLotsSmoke | yes | ✅ alarm from frame 33 | 0.54 – 0.93 | 0.78 |
+| Night | yes | ✅ alarm from frame 33 | 0.72 – 0.99 | 0.92 |
+| OrangeCar | no | ✅ no alarm | no boxes | – |
+| CityLights | no | ✅ no alarm | 0.11 – 0.57 | 0.20 |
+| Sunset1 | no | ✅ no alarm | 0.14 – 0.31 | 0.20 |
+| Sunset2 | no | ✅ no alarm | 0.48 – 0.56 | 0.50 |
+
+**Before the minimum score, two of these were false alarms.** (An earlier version of these notes said city lights passed. That was wrong.)
+
+- **CityLights:** alarm on 346 frames. The camera pans, so the lights count as moving: the blobs that got past the motion filter were typically 67% moving. The boxes only just passed the other filters too (typical `r` 2.31, `d` 0.28).
+- **Sunset2:** alarm on 11 frames. The sky and its reflection join into one big blob. It sits right at the 10% motion limit (typically 9% moving, up to 20%), so it sometimes gets through, and its `r` (2.25) and `d` (0.84) both pass.
 
 **Night fire now:** one box over the whole slope.
 
@@ -79,21 +104,27 @@ Glitter has to get past **both** checks to be called fire. The thresholds come f
 
 </details>
 
-## What I learned in Phase 3
+## What I learned
 
 - **Colour AND motion per pixel doesn't work:** the bright inside of a flame looks the same from frame to frame, so only the edges survived. Checking motion per blob fixed it.
 - **Every filter costs something:** stricter voting removed more water but also real flames (precision vs recall).
 - **Measure inside the blob, not the box:** a diagonal fire line leaves its box mostly empty, so density per box rejected real fire.
+- **Yes/no filters treat barely passing like passing easily:** city lights and sunset 2 only just got through, but counted as much as a real fire. A score keeps that difference.
 
 ## Known weaknesses
 
-- **Moving camera:** motion detection assumes the camera is still. On a drone everything moves.
-- **Water glitter** still slips through for a few frames at a time; the alarm rule is there to absorb it.
+- **Moving camera:** motion detection assumes the camera is still. On a drone everything moves, so the motion filter becomes useless (this is what happened with CityLights). Idea: cancel out the camera's own motion first.
+- **Tuned on the test clips:** all thresholds and weights were chosen on these same 8 clips, so the results above are too kind. They need new footage.
+- **Smoky fire can score low:** some DayLotsSmoke boxes score 0.54, lower than the best false box (0.57). The alarm still works there because enough other boxes score above 0.70.
+- **Water glitter** still gets past the box filters now and then (7 boxes in Sunset1), but it scores 0.31 at most, so it never counts towards the alarm.
 - **Very bright smoke** right above the hottest flames can pass the colour check at night.
 - **Small distant fires** (e.g. seen from high altitude) get removed by `MIN_AREA` along with noise.
 - **Two separate fires close together** share one box.
 
-## Plan for the rest of Phase 4
+## Plan for Phase 5 (measuring)
 
-- Score per box from edge ratio, density and size, shown as `FIRE 0.82`.
-- Retest sunset 2 and city lights with the new filters.
+- Collect new clips the detector has never seen, both fire and not fire.
+- Write down the ground truth for each clip: is there fire, and from which frame to which?
+- Calculate precision (how many alarms were real) and recall (how many fires were found).
+
+Backup idea if sunsets come back: require the motion to be spread over the blob. Split into 20×20 px squares, only about 21% of Sunset2's blob has any motion, against 73% or more for a typical blob in the fire clips.

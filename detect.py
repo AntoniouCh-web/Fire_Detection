@@ -3,6 +3,11 @@ import sys
 import numpy as np
 from collections import deque
 
+
+def clamp01(value):
+    return max(0.0, min(1.0, value))   # force into the range 0..1
+
+
 # --- Settings ---
 LOWER = np.array([4, 55, 200])    # H, S, V minimums (from hsv_tuner)
 UPPER = np.array([35, 255, 255])  # H, S, V maximums (from hsv_tuner)
@@ -19,6 +24,7 @@ MOTION_FRACTION = 0.10   # keep a colour blob if at least 10% of it is moving
 MAX_EDGE_RATIO = 2.5   # boxes with more up-down than left-right edges than this are water glitter, not fire
 MIN_DENSITY = 0.20   # how much of a blob must really be orange (night fire 0.25-0.71, water glitter 0.07-0.21)
 ALARM_FRAMES = 30    # frames of fire needed before the alarm goes off (~1 s)
+MIN_CONFIDENCE = 0.70   # only boxes scoring at least this count towards the alarm
 
 path = "Fire_Clips/OrangeCar.mp4"
 cap = cv.VideoCapture(path)
@@ -108,9 +114,17 @@ while True:
                 cv.rectangle(frame, (x, y), (x + w, y + h), (0, 0, 255), 1)
                 continue
 
-            cv.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
-            cv.putText(frame, "FIRE", (x, y - 5), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-            fire_found = True
+            s_edges = clamp01((MAX_EDGE_RATIO - ratio) / (MAX_EDGE_RATIO - 1.0))   # r=1 -> 1, r=2.5 -> 0
+            s_density = clamp01(density / 0.6)                                     # 60% orange or more -> 1
+            s_size = clamp01(cv.countNonZero(roi) / 5000)                          # 5000+ pixels -> 1
+            confidence = 0.6 * s_edges + 0.2 * s_density + 0.2 * s_size   # edges count most: they separate sunsets from fire best
+
+            sure = confidence >= MIN_CONFIDENCE
+            colour = (0, 255, 0) if sure else (0, 255, 255)   # green = sure, yellow = maybe
+            cv.rectangle(frame, (x, y), (x + w, y + h), colour, 2)
+            cv.putText(frame, f"FIRE {confidence:.2f}", (x, y - 5), cv.FONT_HERSHEY_SIMPLEX, 0.5, colour, 2)
+            if sure:
+                fire_found = True
 
     # 5. Alarm: only trust fire that persists
     if fire_found:
