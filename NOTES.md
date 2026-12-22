@@ -1,13 +1,15 @@
 # Fire Detector – Level 1 Notes
 
-Classic OpenCV fire detection (colour only, no AI). Phase 2 status: **working colour detector**.
+Classic OpenCV fire detection (colour + motion, no AI). Phase 3 status: **done**. Phase 4 (confidence & persistence): **started**, the alarm rule works, the per-box score is next.
 
 ## Pipeline (`detect.py`)
 
-1. Resize frame to 640×360
-2. Convert BGR → HSV, `cv.inRange` → fire-colour mask
-3. Clean the mask: CLOSE (join nearby dots) then OPEN (remove specks)
-4. `findContours` → skip blobs smaller than `MIN_AREA` → draw box + `FIRE` label
+0. **Motion mask:** resize to 640×360, turn grey, compare with the frame 3 steps back (`cv.absdiff`), threshold, dilate
+1. **Colour mask:** BGR → HSV, `cv.inRange`, then CLOSE (join nearby dots) and OPEN (remove specks)
+2. **Colour + motion:** keep a whole colour blob if at least 10% of it is moving. Then voting: a pixel stays only if it was fire in 5 of the last 10 masks
+3. **Grouping:** blobs that are close together share one box
+4. **Box filters:** reject water glitter using edge ratio and density. Accepted boxes are green, rejected ones thin red
+5. **Alarm:** `FIRE ALARM` once fire has been seen for about 30 frames. A frame without fire takes 3 off the count instead of resetting it
 
 ## Current settings
 
@@ -18,25 +20,56 @@ Classic OpenCV fire detection (colour only, no AI). Phase 2 status: **working co
 | `CLOSE_KERNEL` | 13×13 | joins the dotted flame line into one blob |
 | `OPEN_KERNEL` | 3×3 | gentle, so thin flame lines survive |
 | `MIN_AREA` | 500 px | filters leftover noise (e.g. city lights) |
+| `MOTION_THRESH` | 15 | brightness change that counts as moving |
+| `MOTION_KERNEL` | 5×5 ellipse | grows the moving pixels a little |
+| `FRAME_GAP` | 3 | flames change too little between neighbouring frames |
+| `MOTION_FRACTION` | 0.10 | a sunset sky is huge and almost still, a flame has moving edges all over |
+| `VOTE_FRAMES` / `MIN_VOTES` | 10 / 5 | calms flickering boxes; 8 votes lost real fire |
+| `GROUP_KERNEL` | 70×70 ellipse | one fire gets one box instead of several |
+| `MAX_EDGE_RATIO` | 2.5 | in the middle of the gap between fire and glitter |
+| `MIN_DENSITY` | 0.20 | just under the weakest fire box |
+| `ALARM_FRAMES` | 30 | about 1 second at 30 fps |
 
-## Results on fire clips
+## Telling fire from water glitter
 
-**Daytime grass fire:** clean stripe along the flame line, grey smoke ignored (low saturation).
+Two numbers are measured for every box:
+
+- **Edge ratio `r`** = up-down brightness change ÷ left-right change (Sobel). Glitter is horizontal streaks, so `r` is high. Flames go in every direction, so `r` is close to 1.
+- **Density `d`** = how much of the blob is really orange in the uncleaned colour mask. Glitter blobs are mostly gaps that CLOSE filled in.
+
+| | `r` | `d` |
+|---|---|---|
+| Day fire | 1.4 – 1.5 | not measured with the final formula |
+| Night fire | 1.1 | 0.25 – 0.71 |
+| Water glitter | 2.1 – 4.1 | 0.07 – 0.21 |
+
+Glitter has to get past **both** checks to be called fire. The thresholds come from only a few frames of a few clips, so they may be overfitted.
+
+## Results
+
+| Clip | Phase 2 (colour only) | Now |
+|---|---|---|
+| day fire | ✅ detected, in several boxes | ✅ detected, whole flame line |
+| night fire | ✅ detected, in 2–3 boxes | ✅ detected, 1–2 boxes |
+| sunset 1 | ❌ sky, clouds and water | sky gone, water gives green boxes for a split second only |
+| sunset 2 | ❌ sun glow + reflection | not retested |
+| orange car | ❌ car body | ✅ fine |
+| city lights | ✅ passed | not retested |
+
+**Night fire now:** one box over the whole slope.
+
+![Night fire, Phase 3](docs/phase3_night_fire.png)
+
+**Sunset now:** sky ignored, water glitter rejected (red).
+
+![Sunset, Phase 3](docs/phase3_sunset.png)
+
+<details>
+<summary>Phase 2 screenshots (colour only), for comparison</summary>
 
 ![Daytime fire](docs/daytime_fire.png)
 
-**Night forest fire:** flame line and burning trees detected, glowing smoke mostly rejected by high V min. One fire sometimes splits into 2–3 boxes when gaps open between blobs.
-
 ![Night fire](docs/night_fire.png)
-
-## False alarms (tricky clips)
-
-| Clip | What triggered | Size | Moves? | Notes |
-|---|---|---|---|---|
-| sunset 1 | orange sky band, lit clouds, water reflection | huge | barely / water ripples | colour is identical to fire |
-| sunset 2 | sun glow + reflection | huge | barely / water ripples | the sun itself is a hole in the mask (too white) |
-| city lights | — | — | — | ✅ passed, `MIN_AREA` filtered all specks |
-| orange car | car body | medium | **yes, rigidly** | motion alone won't reject it |
 
 ![Sunset false alarm](docs/sunset.png)
 
@@ -44,16 +77,23 @@ Classic OpenCV fire detection (colour only, no AI). Phase 2 status: **working co
 
 ![City lights (passed)](docs/city_lights.png)
 
+</details>
+
+## What I learned in Phase 3
+
+- **Colour AND motion per pixel doesn't work:** the bright inside of a flame looks the same from frame to frame, so only the edges survived. Checking motion per blob fixed it.
+- **Every filter costs something:** stricter voting removed more water but also real flames (precision vs recall).
+- **Measure inside the blob, not the box:** a diagonal fire line leaves its box mostly empty, so density per box rejected real fire.
+
 ## Known weaknesses
 
-- **Colour alone can't tell fire from sunsets** — same hue, saturation and brightness.
+- **Moving camera:** motion detection assumes the camera is still. On a drone everything moves.
+- **Water glitter** still slips through for a few frames at a time; the alarm rule is there to absorb it.
 - **Very bright smoke** right above the hottest flames can pass the colour check at night.
 - **Small distant fires** (e.g. seen from high altitude) get removed by `MIN_AREA` along with noise.
-- **One fire → several boxes** when the mask splits into separate blobs (possible fix: merge nearby boxes).
-- **Shape filtering is not an option:** sunset blobs are long flat bands, but so is a real grass-fire line.
+- **Two separate fires close together** share one box.
 
-## Plan for Phase 3
+## Plan for the rest of Phase 4
 
-- Motion check to remove still things (sky, clouds, sunset glow).
-- Flicker check (shape changing in place) to remove rigid movers like the car.
-- Water reflections ripple and flicker too — likely needs persistence checks in Phase 4.
+- Score per box from edge ratio, density and size, shown as `FIRE 0.82`.
+- Retest sunset 2 and city lights with the new filters.
