@@ -1,8 +1,10 @@
 # Fire Detector – Level 1 Notes
 
-Classic OpenCV fire detection (colour + motion, no AI). Phase 4 (confidence & persistence): **done**, every box gets a score, and only boxes above a minimum score count towards the alarm. Phase 5 (measuring) is next.
+Classic OpenCV fire detection (colour + motion, no AI). Phase 5 (measuring): **done**. On 13 clips it had never seen, the detector got **precision 0.20 and recall 0.14**. That is the Level 1 baseline that Level 2 has to beat.
 
 ## Pipeline (`detect.py`)
+
+Run it with `python detect.py video.mp4`. Add `--no-window` to print only the result.
 
 0. **Motion mask:** resize to 640×360, turn grey, compare with the frame 3 steps back (`cv.absdiff`), threshold, dilate
 1. **Colour mask:** BGR → HSV, `cv.inRange`, then CLOSE (join nearby dots) and OPEN (remove specks)
@@ -13,6 +15,8 @@ Classic OpenCV fire detection (colour + motion, no AI). Phase 4 (confidence & pe
 6. **Alarm:** `FIRE ALARM` once a green box has been seen for about 30 frames. A frame without fire takes 3 off the count instead of resetting it
 
 ## Current settings
+
+The values are in `config.toml`, and `detect.py` reads them when it starts. The names below are the ones used in the code.
 
 | Setting | Value | Why |
 |---|---|---|
@@ -61,9 +65,9 @@ Each part is squeezed into 0..1 by `clamp01`:
 
 Edges weigh most because they separate sunsets from fire best. The sunset 2 blob is big and very orange (`d` about 0.84), so density and size both call it fire. Only its `r` (about 2.25) gives it away.
 
-## Results
+## Results on the 8 tuning clips
 
-All 8 clips, played from start to finish. The scores are for boxes that passed the `r` and `d` filters; "typical" is the median.
+The settings were chosen on these clips, so this table is too kind. The honest score is in the next section. All 8 clips, played from start to finish. The scores are for boxes that passed the `r` and `d` filters; "typical" is the median.
 
 | Clip | Should alarm | Result | Score min – max | Typical |
 |---|---|---|---|---|
@@ -104,27 +108,83 @@ All 8 clips, played from start to finish. The scores are for boxes that passed t
 
 </details>
 
+## Results on 13 unseen clips (Phase 5)
+
+Measured with `evaluate.py`. The clips are in `Fire_Clips/test/fire` and `Fire_Clips/test/no_fire`, and the folder name is the right answer. No settings were changed after seeing the results.
+
+| Clip | Fire? | Alarm at | Best score | Result |
+|---|---|---|---|---|
+| burning field | yes | – | 0.00 | ❌ missed |
+| campfire | yes | – | 0.59 | ❌ missed |
+| distant wildfire | yes | frame 593 | 0.76 | ✅ found, about 25 s in |
+| drone fire | yes | – | 0.80 | ❌ missed |
+| drone fire2 | yes | – | 0.00 | ❌ missed |
+| forest fire | yes | – | 0.80 | ❌ missed |
+| wildfire night | yes | – | 0.63 | ❌ missed |
+| autumn leaves wind | no | frame 33 | 0.89 | ❌ false alarm |
+| city night aerial | no | frame 33 | 0.89 | ❌ false alarm |
+| orange jacket walking | no | – | 0.89 | ✅ quiet (just: the high boxes didn't last) |
+| sunset clouds | no | frame 33 | 0.99 | ❌ false alarm |
+| sunset ocean waves | no | – | 0.00 | ✅ quiet |
+| traffic night headlights | no | frame 241 | 0.82 | ❌ false alarm |
+
+| | Alarm | Quiet |
+|---|---|---|
+| **Fire** | 1 | 6 |
+| **No fire** | 4 | 2 |
+
+- **Precision** = 1 / (1 + 4) = **0.20**
+- **Recall** = 1 / (1 + 6) = **0.14**
+
+### Why fires were missed
+
+| Clip | What dropped it |
+|---|---|
+| forest fire, drone fire2 | **Too small.** The flame is a thin line of about 90–380 px and `MIN_AREA` is 500. In drone fire2, OPEN also erases the line. |
+| wildfire night | **Too small and too slow.** It splits into blobs of about 500 px, and brightness changes by only 3–4 in 3 frames (`MOTION_THRESH` is 15). |
+| burning field | **Too small and too slow.** About 220–250 px in broken pieces, 0–3% moving. The only big blob was the sun and sky. |
+| drone fire | **Too little motion.** The colour is right (91% in range), but the blob is typically 5% moving and the limit is 10%. |
+| campfire | **Score too low.** Found in 99% of frames, but `r` is about 2.1, so it scores about 0.45. The clip is portrait and gets squashed to 640×360, which may be raising `r` (not tested). |
+
+Many flame pixels are also darker than the V minimum of 200: 45% in campfire, 53% in distant wildfire, 68% in wildfire night.
+
+### Why there were false alarms
+
+| Clip | What got the green box |
+|---|---|
+| autumn leaves wind | Orange and yellow leaves, moving with the wind and the camera. One box over the whole frame. |
+| city night aerial | Warm street lights and the crowd around a concert stage. |
+| sunset clouds | Bright gaps between the clouds. It's a time-lapse, so they move fast. |
+| traffic night headlights | A pale car and a patch of road lit by headlights. |
+
+**The main reason is the edge score.** `r` was designed to spot water glitter. A value near 1 only means "no horizontal streaks", and that is true for leaves (1.06) and city lights (1.14) just as much as for flames. It is 60% of the score, so anything with a mixed texture gets most of the points for free. No value of `MIN_CONFIDENCE` fixes this, because the false alarms score higher (0.82–0.99) than any real fire (0.80 at most).
+
 ## What I learned
 
 - **Colour AND motion per pixel doesn't work:** the bright inside of a flame looks the same from frame to frame, so only the edges survived. Checking motion per blob fixed it.
 - **Every filter costs something:** stricter voting removed more water but also real flames (precision vs recall).
 - **Measure inside the blob, not the box:** a diagonal fire line leaves its box mostly empty, so density per box rejected real fire.
 - **Yes/no filters treat barely passing like passing easily:** city lights and sunset 2 only just got through, but counted as much as a real fire. A score keeps that difference.
+- **8 out of 8 on the tuning clips meant very little:** on new clips the same code found 1 fire out of 7. That is overfitting.
+- **"Not glitter" is not the same as "fire":** a check built to remove one kind of false alarm says nothing about the others.
 
 ## Known weaknesses
 
 - **Moving camera:** motion detection assumes the camera is still. On a drone everything moves, so the motion filter becomes useless (this is what happened with CityLights). Idea: cancel out the camera's own motion first.
-- **Tuned on the test clips:** all thresholds and weights were chosen on these same 8 clips, so the results above are too kind. They need new footage.
+- **Tuned on the test clips:** all thresholds and weights were chosen on these same 8 clips, and it shows: see the results on unseen clips.
 - **Smoky fire can score low:** some DayLotsSmoke boxes score 0.54, lower than the best false box (0.57). The alarm still works there because enough other boxes score above 0.70.
 - **Water glitter** still gets past the box filters now and then (7 boxes in Sunset1), but it scores 0.31 at most, so it never counts towards the alarm.
 - **Very bright smoke** right above the hottest flames can pass the colour check at night.
-- **Small distant fires** (e.g. seen from high altitude) get removed by `MIN_AREA` along with noise.
+- **Small distant fires** (e.g. seen from high altitude) get removed by `MIN_AREA` along with noise. This was the most common reason for a miss in Phase 5.
+- **Settings count frames, not seconds:** 3 frames is 0.125 s at 24 fps but 0.05 s at 60 fps, so the motion check behaves differently from video to video.
 - **Two separate fires close together** share one box.
 
-## Plan for Phase 5 (measuring)
+## Ideas for later
 
-- Collect new clips the detector has never seen, both fire and not fire.
-- Write down the ground truth for each clip: is there fire, and from which frame to which?
-- Calculate precision (how many alarms were real) and recall (how many fires were found).
+- Measure flicker over time instead of only edge direction: flames flicker irregularly, lamps and leaves mostly don't.
+- Cancel out the camera's own motion before looking for moving blobs.
+- Work at a higher resolution, so small distant fires are more than a few hundred pixels.
+- Measure time in seconds instead of frames.
+- Any improved version needs **new** unseen clips. These 13 have now been studied, so they can only be used for tuning.
 
 Backup idea if sunsets come back: require the motion to be spread over the blob. Split into 20×20 px squares, only about 21% of Sunset2's blob has any motion, against 73% or more for a typical blob in the fire clips.

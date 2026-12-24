@@ -1,0 +1,27 @@
+# Fire detector settings (Level 1)
+
+[colour]
+lower = [4, 55, 200]      # H, S, V minimums
+upper = [35, 255, 255]    # H, S, V maximums
+min_area = 500            # smallest blob that can count as fire, in pixels
+close_size = 13           # big brush: join nearby dots into blobs
+open_size = 3             # small brush: remove tiny specks
+
+[motion]
+threshold = 15            # brightness change that counts as moving
+grow_size = 5             # grows the moving pixels a little
+frame_gap = 3             # compare with the frame this many steps back
+min_fraction = 0.10       # keep a blob if at least 10% of it is moving
+
+[voting]
+frames = 10               # how many recent masks to remember
+min_votes = 5             # a pixel must be fire in at least this many
+
+[boxes]
+group_size = 70           # blobs closer than about this share a box
+max_edge_ratio = 2.5      # above this it's water glitter, not fire
+min_density = 0.20        # how much of a blob must really be orange
+
+[alarm]
+frames = 30               # frames of fire needed before the alarm
+min_confidence = 0.70     # only boxes scoring at least this count
